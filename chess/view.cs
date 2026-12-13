@@ -14,7 +14,7 @@ namespace View_namespace
     {
         void UpdateBoard(Board board);
         void ShowPromotionChoice(int side);
-        void ShowResult(int result); // 0=white wins, 1=black wins, 2=draw
+        void ShowResult(int result, string reason); // result: 0=white wins, 1=black wins, 2=draw
     }
 
     // ---- Cell widget ----
@@ -62,7 +62,7 @@ namespace View_namespace
 
         public MainWindow() : base("Chess")
         {
-            var agent = new Agent_namespace.Agent();
+            var agent = new Agent();
             _ctr = new Controller_namespace.Controller(agent);
             _ctr.View = this;
 
@@ -121,8 +121,8 @@ namespace View_namespace
                 eb.Add(new Gtk.Image(ImagePath(pieceIdx)));
                 eb.ButtonPressEvent += (_, __) =>
                 {
-                    // Remove overlay
-                    var parent = eb.Parent?.Parent as Gtk.Window;
+                    // Close the dialog, then play the chosen promotion
+                    (eb.Toplevel as Gtk.Window)?.Destroy();
                     _ctr.HandlePromotionChoice(captured);
                 };
                 box.PackStart(eb, true, true, 0);
@@ -135,11 +135,11 @@ namespace View_namespace
             dialog.ShowAll();
         }
 
-        public void ShowResult(int result)
+        public void ShowResult(int result, string reason)
         {
-            string msg = result == 2 ? "Draw (stalemate)!"
-                       : result == 0 ? "White wins!"
-                       : "Black wins!";
+            string msg = result == 2 ? $"Draw ({reason})!"
+                       : result == 0 ? $"White wins ({reason})!"
+                       : $"Black wins ({reason})!";
             var dlg = new MessageDialog(this, DialogFlags.Modal, MessageType.Info, ButtonsType.Ok, msg);
             dlg.Run();
             dlg.Destroy();
