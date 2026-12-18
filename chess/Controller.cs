@@ -17,12 +17,13 @@ namespace Controller_namespace
         public int  Winner  { get; private set; } = -1; // -1=none, 0=white, 1=black, 2=draw
 
         private bool _paused = false;
+        private bool _aiThinking = false;
         private Move _pendingPromoMove;
 
-        private Agent_namespace.Agent _agent;
+        private Agent _agent;
         public View_namespace.IChessView? View { get; set; }
 
-        public Controller(Agent_namespace.Agent agent)
+        public Controller(Agent agent)
         {
             _agent = agent;
             Board.Reset();
@@ -30,35 +31,29 @@ namespace Controller_namespace
 
         public void StartGame()
         {
-            if (!Ended && Board.SideToMove == White)
-                GLib.Idle.Add(() => { _ = TriggerAiMove(); return false; });
+            ScheduleAiMoveIfNeeded();
         }
 
         // Called by the view when the human clicks a square
         public List<Move> GetLegalMovesFrom(int sq)
         {
-            if (_paused || Ended || Board.SideToMove != Human) return new List<Move>();
+            if (_paused || Ended || _aiThinking || Board.SideToMove != Human) return new List<Move>();
             return MoveGen.GenerateLegalMoves(Board)
                           .Where(m => m.From == sq).ToList();
         }
 
         public void ExecuteMove(Move move)
         {
-            if (Ended || _paused) return;
+            if (Ended || _paused || move.IsNull) return;
 
-            // Human promotion: pause and ask view for piece choice
-            if (!move.IsPromotion && Board.SideToMove == Human)
+            // Human promotion: the move generator yields one move per promotion piece,
+            // so pause and ask the view which one to play
+            if (move.IsPromotion && Board.SideToMove == Human)
             {
-                int movingPiece = Board.PieceOn(move.From);
-                bool isPawn = Piece.TypeOf(movingPiece) == Piece.TypeOf(Piece.WhitePawn);
-                int toRank  = move.To / 8;
-                if (isPawn && toRank == 7)
-                {
-                    _paused = true;
-                    _pendingPromoMove = move;
-                    View?.ShowPromotionChoice(Human);
-                    return;
-                }
+                _paused = true;
+                _pendingPromoMove = move;
+                View?.ShowPromotionChoice(Human);
+                return;
             }
 
             MoveGen.MakeMove(Board, move);
@@ -69,6 +64,7 @@ namespace Controller_namespace
         // Called by view after human picks a promotion piece
         public void HandlePromotionChoice(int pieceType)
         {
+            if (!_paused) return;
             _paused = false;
             int promoPiece = Piece.Make(Human, pieceType);
             var promoMove  = new Move(
@@ -79,38 +75,53 @@ namespace Controller_namespace
 
             MoveGen.MakeMove(Board, promoMove);
             View?.UpdateBoard(Board);
-            CheckEndGame();
-
-            if (!Ended && Board.SideToMove == White)
-                GLib.Idle.Add(() => { _ = TriggerAiMove(); return false; });
+            CheckEndGame(); // also schedules the AI reply
         }
 
         private void CheckEndGame()
         {
+            string? drawReason = null;
             var legal = MoveGen.GenerateLegalMoves(Board);
             if (legal.Count == 0)
             {
-                Ended = true;
                 if (MoveGen.IsInCheck(Board, Board.SideToMove))
                 {
+                    Ended = true;
                     Winner = 1 - Board.SideToMove; // opponent wins
-                    View?.ShowResult(Winner);
+                    View?.ShowResult(Winner, "checkmate");
+                    return;
                 }
-                else
-                {
-                    Winner = 2; // stalemate / draw
-                    View?.ShowResult(Winner);
-                }
+                drawReason = "stalemate";
+            }
+            else if (Board.RepetitionCount() >= 2) drawReason = "threefold repetition";
+            else if (Board.IsFiftyMoveDraw)        drawReason = "50-move rule";
+            else if (Board.IsInsufficientMaterial()) drawReason = "insufficient material";
+
+            if (drawReason != null)
+            {
+                Ended = true;
+                Winner = 2;
+                View?.ShowResult(Winner, drawReason);
                 return;
             }
 
-            if (!Ended && Board.SideToMove == White)
-                GLib.Idle.Add(() => { _ = TriggerAiMove(); return false; });
+            ScheduleAiMoveIfNeeded();
+        }
+
+        private void ScheduleAiMoveIfNeeded()
+        {
+            if (Ended || _aiThinking || Board.SideToMove != White) return;
+            _aiThinking = true;
+            GLib.Idle.Add(() => { _ = TriggerAiMove(); return false; });
         }
 
         private async Task TriggerAiMove()
         {
-            Move best = await Task.Run(() => _agent.GetBestMove(Board));
+            // Search a copy: the search makes/unmakes moves, and the UI thread must
+            // never observe (or modify) the board in the middle of that
+            var snapshot = Board.Copy();
+            Move best = await Task.Run(() => _agent.GetBestMove(snapshot));
+            _aiThinking = false;
             ExecuteMove(best);
         }
     }
